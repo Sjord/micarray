@@ -69,6 +69,10 @@ start on the same WS left-frame boundary, the rings stay frame-aligned and can
 be interleaved with a single shared read index. The USB endpoint is refilled
 from `tud_audio_tx_done_pre_load_cb`, one 1 ms packet at a time.
 
+Each frame is two ring words (`even = left`, `odd = right`). Every code path
+that (re)synchronises `read_idx` keeps it even; an odd index would swap every
+stereo pair and make the mono channel read D3's always-zero left slot.
+
 ## Build
 
 Requirements:
@@ -130,12 +134,17 @@ The firmware also exposes a CDC serial port (the audio descriptors and a
 vendor reset interface are kept). It prints one line per second:
 
 ```
-cap=<words/s modulo ring> peak=<24-bit peak> ring=<write index> pkt=<USB packets> frames=<USB frames>
+cap=<words/s modulo ring> p0=.. p1=.. p2=.. p3=.. ring=<write index> pkt=<USB packets> frames=<USB frames>
 ```
 
-`peak` tracking music while `pkt`/`frames` stay zero means capture works but
-the host has not started streaming. `pkt`/`frames` only advance while a host
-is recording.
+`p0..p3` are the 24-bit peaks of the last few milliseconds on data lines
+D0..D3 (so `p2` covers M4/M5 and `p3` covers M6). A line peak tracking music
+while `pkt`/`frames` stay zero means capture works but the host has not
+started streaming; `pkt`/`frames` only advance while a host is recording.
+If one USB channel is silent, check whether its line peak is also zero:
+- line peak zero too -> the pin really reads zero (wiring/contact), or the
+  receiver/bit alignment is wrong;
+- line peak non-zero -> the problem is in the ring/interleave or host side.
 
 ## Known issues
 

@@ -233,6 +233,14 @@ Notes:
   device because macOS microphone permission (TCC) is attributed to a
   process without a usage description. Recording from Terminal.app or a GUI
   app works.
+- Frame parity matters. Each I2S frame is two words: even ring index = left
+  slot, odd = right slot. Every resynchronisation of `read_idx` must keep it
+  even. The backlog-drop path (`avail > CAP_WORDS / 2`) used to derive
+  `read_idx` from the DMA write pointer, which can be odd; that silently
+  swapped every stereo pair and made the mono channel (D3 right) read D3's
+  always-zero left slot. Symptom: one channel (M6/ch6) exact zero, often
+  starting or ending mid-recording when the host stalled for >10 ms. Fixed by
+  masking `read_idx &= ~1u` on every path that sets it.
 - The audio packet writer must run in `tud_audio_tx_done_pre_load_cb`.
   TinyUSB schedules the first isochronous transfer immediately when the host
   sends `SET_INTERFACE(alt=1)`; an empty endpoint FIFO makes that initial

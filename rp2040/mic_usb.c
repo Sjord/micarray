@@ -63,7 +63,7 @@ static int16_t last_frame[USB_CHANNELS];
 
 static uint32_t stream_packets;
 static uint32_t stream_frames;
-static volatile bool reconnect_pending;
+static volatile uint32_t reconnect_at_us;
 static volatile bool stream_started;
 
 static bool mute[USB_CHANNELS + 1];
@@ -179,12 +179,19 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id,
 
     if (cur_alt_setting != 1) return true;
 
+    // A host reconfiguration can briefly close and reopen the stream; cancel
+    // any pending re-enumeration so it does not interrupt the recording.
+    reconnect_at_us = 0;
+
     uint32_t frames = 0;
 
     if (!capture_started) {
         uint32_t m = min_write_index();
         if (m >= 16) {
-            read_idx = m;
+            // Each frame is two words: even = left slot, odd = right slot.
+            // Start on an even index so the mono channel reads D3's right
+            // slot rather than its always-zero left slot.
+            read_idx = m & ~1u;
             capture_started = true;
         }
     }
@@ -195,6 +202,10 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id,
 
         if (avail > (CAP_WORDS / 2)) {
             read_idx = (wr - 2 * USB_FRAMES_PER_MS) & CAP_MASK;
+            // Backlog drops must preserve frame parity: each frame is two
+            // words (even = left, odd = right). An odd read index swaps every
+            // stereo pair and makes the mono channel read D3's zero left slot.
+            read_idx &= ~1u;
             avail = (wr - read_idx) & CAP_MASK;
         }
 
@@ -371,13 +382,16 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
     // Re-enumerate from the main loop to give the next session a clean start.
 #ifdef MIC_USB_RECONNECT_ON_CLOSE
     if (stream_started) {
-        reconnect_pending = true;
+        // Do not disconnect immediately: the host may just be reconfiguring.
+        // If it does not reopen the stream within 500 ms, re-enumerate so the
+        // next session starts from a clean ISO endpoint state.
+        reconnect_at_us = time_us_32() + 500000u;
         stream_started = false;
     }
 #endif
 
 #ifndef MIC_USB_NO_CAPTURE
-    read_idx = min_write_index();
+    read_idx = min_write_index() & ~1u;
     capture_started = false;
 #endif
     memset(last_frame, 0, sizeof(last_frame));
@@ -397,26 +411,31 @@ static void diag_task(void) {
 
     uint32_t wr = 0;
     uint32_t delta = 0;
-    int32_t peak = 0;
+    int32_t peak[N_LINES] = {0, 0, 0, 0};
 #ifndef MIC_USB_NO_CAPTURE
     wr = min_write_index();
     delta = (wr - last_wr) & CAP_MASK;
     last_wr = wr;
 
-    // Peak of the last few milliseconds of captured samples.
+    // Peak of the last few milliseconds on each data line.
     uint32_t n = delta < 480 ? delta : 480;
-    for (uint32_t i = 0; i < n; i++) {
-        int32_t v = word_to_pcm24(cap_ring[0][(wr - 1 - i) & CAP_MASK]);
-        if (v < 0) v = -v;
-        if (v > peak) peak = v;
+    for (uint line = 0; line < N_LINES; line++) {
+        uint32_t w = ring_write_index(line);
+        for (uint32_t i = 0; i < n; i++) {
+            int32_t v = word_to_pcm24(cap_ring[line][(w - 1 - i) & CAP_MASK]);
+            if (v < 0) v = -v;
+            if (v > peak[line]) peak[line] = v;
+        }
     }
 #endif
 
     {
-        char buf[160];
+        char buf[192];
         int len = snprintf(buf, sizeof(buf),
-                           "cap=%lu w/s peak=%ld ring=%lu pkt=%lu frames=%lu\r\n",
-                           (unsigned long)delta, (long)peak, (unsigned long)wr,
+                           "cap=%lu w/s p0=%ld p1=%ld p2=%ld p3=%ld ring=%lu pkt=%lu frames=%lu\r\n",
+                           (unsigned long)delta,
+                           (long)peak[0], (long)peak[1], (long)peak[2], (long)peak[3],
+                           (unsigned long)wr,
                            (unsigned long)stream_packets,
                            (unsigned long)stream_frames);
         if (len > 0) {
@@ -448,8 +467,9 @@ int main(void) {
         tud_task();
         diag_task();
 
-        if (reconnect_pending) {
-            reconnect_pending = false;
+        uint32_t rt = reconnect_at_us;
+        if (rt && (int32_t)(time_us_32() - rt) >= 0) {
+            reconnect_at_us = 0;
             tud_disconnect();
             sleep_ms(100);
             tud_connect();
