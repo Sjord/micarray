@@ -24,6 +24,8 @@
 #define PIN_D3 9
 #define PIN_CK 10
 #define PIN_WS 11
+#define PIN_LED_CK 2
+#define PIN_LED_DA 3
 
 // PIO clock divider for the CK/WS generator. 20 gives CK ~= 3.125 MHz and
 // fs ~= 48 kHz.
@@ -263,6 +265,14 @@ static bool capture_block(void) {
 }
 
 int main(void) {
+    // Keep the unused LED clock/data lines from floating.
+    gpio_put(PIN_LED_CK, 0);
+    gpio_init(PIN_LED_CK);
+    gpio_set_dir(PIN_LED_CK, GPIO_OUT);
+    gpio_put(PIN_LED_DA, 0);
+    gpio_init(PIN_LED_DA);
+    gpio_set_dir(PIN_LED_DA, GPIO_OUT);
+
     stdio_init_all();
     sleep_ms(2000);
 

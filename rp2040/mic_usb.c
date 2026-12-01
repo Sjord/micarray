@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "pico/stdlib.h"
 #include "hardware/dma.h"
@@ -30,6 +31,8 @@
 #define PIN_D3 9
 #define PIN_CK 10
 #define PIN_WS 11
+#define PIN_LED_CK 2
+#define PIN_LED_DA 3
 
 #define N_LINES 4
 
@@ -72,16 +75,46 @@ static uint32_t samp_freq = USB_RATE;
 static uint8_t clk_valid = 1;
 static audio_control_range_4_n_t(1) sample_freq_rng;
 
+#ifndef MIC_USB_GAIN_DB
+#define MIC_USB_GAIN_DB 12
+#endif
+
+// Linear gain in Q16, computed once at boot. A gain of 1.0 is 65536.
+static int32_t gain_q16 = 65536;
+
+static void init_gain(void) {
+#if MIC_USB_GAIN_DB != 0
+    float g = powf(10.0f, (float)MIC_USB_GAIN_DB / 20.0f);
+    gain_q16 = (int32_t)(g * 65536.0f + 0.5f);
+    if (gain_q16 < 1) gain_q16 = 1;
+#endif
+}
+
 static int32_t word_to_pcm24(uint32_t word) {
     return (int32_t)(word << 1) >> 8;
 }
 
-static int16_t pcm24_to_pcm16(int32_t v) {
-    return (int16_t)(v >> 8);
+// Apply gain in the 24-bit domain before truncating to 16-bit, so the low
+// bits of the 24-bit sample are used instead of being discarded first.
+static int16_t word_to_pcm16(uint32_t word) {
+    int64_t x = ((int64_t)word_to_pcm24(word) * gain_q16) >> 24;
+    if (x > 32767) x = 32767;
+    else if (x < -32768) x = -32768;
+    return (int16_t)x;
 }
 
-static int16_t word_to_pcm16(uint32_t word) {
-    return pcm24_to_pcm16(word_to_pcm24(word));
+// The array board's LED shift register is not used yet. Drive LED_CK and
+// LED_DA low so the LED controller does not see floating inputs and light
+// random LEDs. Keeping them as ordinary GPIOs leaves them free for a future
+// APA102/clocked-LED driver.
+static void init_led_pins(void) {
+    gpio_put(PIN_LED_CK, 0);
+    gpio_init(PIN_LED_CK);
+    gpio_set_dir(PIN_LED_CK, GPIO_OUT);
+
+    gpio_put(PIN_LED_DA, 0);
+    gpio_init(PIN_LED_DA);
+    gpio_set_dir(PIN_LED_DA, GPIO_OUT);
 }
 
 static void init_capture(void) {
@@ -450,6 +483,9 @@ static void diag_task(void) {
 //--------------------------------------------------------------------+
 
 int main(void) {
+    init_led_pins();
+    init_gain();
+
 #ifndef MIC_USB_NO_CAPTURE
     init_capture();
 #endif

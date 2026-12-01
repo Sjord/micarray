@@ -233,6 +233,12 @@ Notes:
   device because macOS microphone permission (TCC) is attributed to a
   process without a usage description. Recording from Terminal.app or a GUI
   app works.
+- Bit depth: capture is 24-bit, but USB is 16-bit. Seven channels at 48 kHz
+  cannot carry 24-bit samples in one full-speed isochronous endpoint (the
+  nominal 1008 bytes/ms plus TinyUSB's headroom becomes 1029, over the
+  1023-byte limit). `MIC_USB_GAIN_DB` (default 12 dB) is applied to the
+  24-bit value before the final `>> 8`, with saturation, so the extra
+  resolution is used rather than discarded first.
 - Frame parity matters. Each I2S frame is two words: even ring index = left
   slot, odd = right slot. Every resynchronisation of `read_idx` must keep it
   even. The backlog-drop path (`avail > CAP_WORDS / 2`) used to derive

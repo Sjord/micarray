@@ -51,6 +51,9 @@ if (MIC_USB_NO_CAPTURE)
     target_compile_definitions(mic_usb PRIVATE MIC_USB_NO_CAPTURE=1)
 endif()
 
+set(MIC_USB_GAIN_DB 12 CACHE STRING "Capture gain applied in the 24-bit domain (dB)")
+target_compile_definitions(mic_usb PRIVATE MIC_USB_GAIN_DB=${MIC_USB_GAIN_DB})
+
 if (NOT DEFINED MIC_USB_RECONNECT_ON_CLOSE)
     set(MIC_USB_RECONNECT_ON_CLOSE ON)
 endif()
