@@ -1,0 +1,76 @@
+; I2S microphone array test for RP2040
+;
+; CK is a free-running 50% square wave on GPIO 10.
+; WS is toggled by a second state machine after exactly 32 CK rising edges,
+; so WS is exactly CK/64 with no drift.
+
+.program i2s_ck
+.side_set 1
+
+.wrap_target
+    nop side 0
+    nop side 1
+.wrap
+
+
+.program i2s_ws
+.wrap_target
+    set pins, 0                     ; WS low = left frame
+    set x, 31
+    wait 1 gpio 10                  ; first of 32 CK cycles
+    wait 0 gpio 10
+left_wait:
+    wait 1 gpio 10
+    wait 0 gpio 10
+    jmp x-- left_wait               ; 31 more = 32 total
+    set pins, 1                     ; WS high = right frame
+    set x, 31
+    wait 1 gpio 10
+    wait 0 gpio 10
+right_wait:
+    wait 1 gpio 10
+    wait 0 gpio 10
+    jmp x-- right_wait
+.wrap
+
+
+; Receiver for one shared I2S data line.
+; in_base must point at the data GPIO. CK is GPIO 10, WS is GPIO 11.
+; The mic changes SD on the falling CK edge, so sample on the rising edge.
+; Captures 32 bits starting with the I2S delay bit, so the resulting word is:
+;   bit31 = delay bit, bits30..7 = 24-bit sample, bits6..0 = padding.
+; Software converts with: (int32_t)(word << 1) >> 8
+
+.program i2s_rx
+.wrap_target
+start:
+    wait 1 gpio 11                 ; align to a WS transition...
+    wait 0 gpio 11                 ; ...specifically the start of a left frame
+left_begin:
+    set x, 31
+    wait 1 gpio 10                 ; first CK high = delay bit
+    nop [10]                       ; sample in the middle of the high phase
+    in pins, 1                     ; bit 1 of 32
+left_loop:
+    wait 0 gpio 10
+    wait 1 gpio 10
+    nop [10]
+    in pins, 1
+    jmp x-- left_loop              ; 31 more bits, 32 total
+    push block                     ; explicit 32-bit word
+    wait 1 gpio 11                 ; start of right frame
+right_begin:
+    set x, 31
+    wait 1 gpio 10
+    nop [10]
+    in pins, 1                     ; bit 1 of 32
+right_loop:
+    wait 0 gpio 10
+    wait 1 gpio 10
+    nop [10]
+    in pins, 1
+    jmp x-- right_loop             ; 31 more bits, 32 total
+    push block                     ; explicit 32-bit word
+    wait 0 gpio 11                 ; start of next left frame
+    jmp left_begin
+.wrap
